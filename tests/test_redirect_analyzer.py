@@ -92,6 +92,49 @@ class AnalysisTests(unittest.TestCase):
         ra._inspect_destination(ra.build_target('https://bit.ly.example.com/a'), None, findings)
         self.assertNotIn('LINK_SHORTENER', [f.code for f in findings])
 
+    def test_explain_does_not_require_url(self):
+        proc = subprocess.run([sys.executable, 'redirect_analyzer.py', '--explain', 'HTTPS_DOWNGRADE'],
+                              capture_output=True, text=True, timeout=10)
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn('HTTPS_DOWNGRADE', proc.stdout)
+
+    def test_machine_formats(self):
+        import csv
+        import io
+        for fmt in ('json', 'jsonl', 'csv', 'table'):
+            with self.subTest(fmt=fmt):
+                proc = subprocess.run([sys.executable, 'redirect_analyzer.py', '--allow-private',
+                    '--no-banner', '--format', fmt, self.base + '/end'],
+                    capture_output=True, text=True, timeout=10)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                if fmt in ('json', 'jsonl'):
+                    self.assertTrue(json.loads(proc.stdout)['completed'])
+                elif fmt == 'csv':
+                    self.assertEqual(list(csv.reader(io.StringIO(proc.stdout)))[1][0], 'hop')
+                else:
+                    self.assertIn('Findings:', proc.stdout)
+
+    def test_possible_open_redirect_is_heuristic(self):
+        # Do not contact the destination: it is rejected by address policy.
+        class RedirectHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header('Location', 'http://127.0.0.1:1/end')
+                self.end_headers()
+            def log_message(self, *args):
+                pass
+        server = ThreadingHTTPServer(('127.0.0.1', 0), RedirectHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = 'http://localhost:%d/?next=http%%3A%%2F%%2F127.0.0.1%%3A1%%2Fend' % server.server_port
+            result = ra.analyze(url, ra.Options(allow_private=True, max_redirects=0))
+            self.assertIn('POSSIBLE_OPEN_REDIRECT', [f.code for f in result.findings])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
     def test_invalid_credentials(self):
         with self.assertRaises(ra.URLRejected):
             ra.build_target('https://user:pass@example.com/')
