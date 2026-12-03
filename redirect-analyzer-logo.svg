@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-labelledby="logo-title">
+  <title id="logo-title">DP</title>
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="45%" r="75%">
+      <stop offset="0" stop-color="#101F36"/>
+      <stop offset="1" stop-color="#060D17"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Background -->
+  <rect id="background" width="1024" height="1024" fill="url(#bg)"/>
+
+  <!-- Shield: defensive security -->
+  <path id="shield" fill="#132A45" stroke="#1D5B86" stroke-width="24" stroke-linejoin="round"
+        d="M512 178 C604 205 702 214 784 214 L784 590 C784 745 662 845 512 886 C362 845 240 745 240 590 L240 214 C322 214 420 205 512 178 Z"/>
+
+  <!-- Route: one path that branches into two arcs, forming the letters D and P -->
+  <g id="route" fill="none" stroke-width="62" stroke-linecap="round" stroke-linejoin="round">
+    <path id="d-arc" stroke="#22D3EE" d="M408 308 A208 208 0 0 1 408 724"/>
+    <path id="p-arc" stroke="#FB923C" d="M408 308 A104 104 0 0 1 408 516"/>
+    <path id="stem" stroke="#EAF6FF" d="M408 724 V308"/>
+  </g>
+
+  <!-- Nodes: origin (ring) and destination (dot) -->
+  <g id="nodes">
+    <circle id="origin" cx="408" cy="724" r="34" fill="#132A45" stroke="#EAF6FF" stroke-width="22"/>
+    <circle id="destination" cx="408" cy="516" r="40" fill="#FB923C" stroke="#132A45" stroke-width="13"/>
+  </g>
+</svg>
