@@ -45,7 +45,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qsl, quote, unquote, urljoin, urlsplit, urlunsplit
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 TOOL_NAME = "redirect-analyzer"
 AUTHOR = "Dinesh Patro (@mrdineshpathro)"
 USER_AGENT = f"{TOOL_NAME}/{__version__} (+https://github.com/mrdineshpathro/redirect-analyzer)"
@@ -77,9 +77,13 @@ REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 EXIT_OK = 0
 EXIT_STOPPED = 1
 EXIT_USAGE = 2
+EXIT_FLAGGED = 3
 EXIT_INTERRUPTED = 130
 
 SEVERITY_RANK = {"high": 0, "medium": 1, "low": 2, "info": 3}
+
+# Exact hosts only; this list is not a reputation verdict or an exhaustive list.
+LINK_SHORTENERS = frozenset("bit.ly bitly.com t.co tinyurl.com is.gd v.gd ow.ly buff.ly rebrand.ly rb.gy cutt.ly t.ly shorturl.at youtu.be lnkd.in amzn.to aka.ms".split())
 
 
 # ---------------------------------------------------------------------------
@@ -675,6 +679,9 @@ def _shorten(text: str, limit: int) -> str:
 
 
 def _inspect_destination(target: Target, hop: Optional[int], findings: List[Finding]) -> None:
+    if target.host in LINK_SHORTENERS:
+        findings.append(Finding("low", "LINK_SHORTENER",
+                                f"destination is a known link shortener ({target.host})", hop))
     if target.ip_literal:
         findings.append(Finding(
             "medium", "IP_LITERAL_DESTINATION",
@@ -1045,6 +1052,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--json", action="store_true",
         help="print a JSON report on stdout (banner and warnings go to stderr)")
+    parser.add_argument("--no-banner", action="store_true", help="suppress the banner")
+    parser.add_argument("--fail-on", choices=tuple(SEVERITY_RANK), metavar="SEVERITY",
+                        help="exit 3 when a completed analysis has a finding at or above this severity")
     parser.add_argument("--no-color", action="store_true", help="disable ANSI colors")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return parser
@@ -1061,8 +1071,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # The banner goes to stderr in JSON mode so stdout stays machine-readable.
     notice_stream = sys.stderr if args.json else sys.stdout
     notice_style = _Style(_color_enabled(notice_stream, args.no_color))
-    print_banner(notice_stream, notice_style)
-    print(notice_style.dim(f"Analyzing {args.url.strip()} ..."), file=notice_stream)
+    if not args.no_banner:
+        print_banner(notice_stream, notice_style)
+        print(notice_style.dim(f"Analyzing {args.url.strip()} ..."), file=notice_stream)
 
     options = Options(
         timeout=args.timeout,
@@ -1093,7 +1104,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(render_json(result))
     else:
         print(render_text(result, _Style(_color_enabled(sys.stdout, args.no_color))))
-    return EXIT_OK if result.completed else EXIT_STOPPED
+    if not result.completed:
+        return EXIT_STOPPED
+    if args.fail_on and any(SEVERITY_RANK[f.severity] <= SEVERITY_RANK[args.fail_on]
+                            for f in result.findings):
+        return EXIT_FLAGGED
+    return EXIT_OK
 
 
 if __name__ == "__main__":

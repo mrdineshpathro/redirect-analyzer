@@ -61,12 +61,15 @@ python3 redirect_analyzer.py [options] URL
 | `--allow-private` | off | Allow loopback, private, link-local and reserved destinations; prints a warning |
 | `--json` | off | Print a JSON report on stdout; the banner and warnings go to stderr |
 | `--no-color` | off | Disable ANSI colour (also honours `NO_COLOR`) |
+| `--no-banner` | off | Suppress the banner and analysis announcement; warnings remain on stderr |
+| `--fail-on SEVERITY` | off | Exit 3 on a completed chain when a finding is at or above `high`, `medium`, `low`, or `info` |
 
 | Exit code | Meaning |
 |---|---|
-| 0 | Chain followed to a final response (flags do not change this) |
+| 0 | Chain followed to a final response without triggering `--fail-on` |
 | 1 | Chain stopped: blocked destination, loop, redirect limit, timeout, DNS/TLS/connection error |
 | 2 | Bad command line or invalid URL |
+| 3 | Chain completed, but a finding matched the `--fail-on` severity threshold |
 | 130 | Interrupted |
 
 ## Examples
@@ -241,6 +244,7 @@ The text report lists identical findings once with their hop numbers. JSON keeps
 | `PLAIN_HTTP_INPUT` | low | The input URL uses plain HTTP |
 | `PUNYCODE_HOST` | low | The host uses punycode (`xn--`); check it for look-alike characters |
 | `NON_STANDARD_PORT` | low | The destination uses a port other than 80 or 443 |
+| `LINK_SHORTENER` | low | Destination exactly matches a known shortener host; the list is incomplete |
 | `REDIRECT_WITHOUT_LOCATION` | low | A 3xx response has no usable `Location` header; it ends the chain |
 | `REFRESH_HEADER` | low | A `Refresh` header is present; it is reported, not followed |
 | `PRIVATE_DESTINATION_ALLOWED` | info | With `--allow-private`, the destination resolved to a blocked range |
@@ -269,7 +273,7 @@ The tool does not submit forms, send credentials or cookies, run scripts, downlo
 
 ## Testing
 
-The tool was checked on Linux with Python 3.11 against a local lab server (redirect chains, loops, redirect limits, relative and encoded `Location` values, timeouts and blocked destinations), a TLS server with a private CA, and public sites such as `github.com`. Automated test scripts are not included yet.
+Run the standard-library test suite with `python3 -m unittest discover -s tests -v`. It uses a local HTTP lab server and checks redirect handling, blocked addresses, and CLI exit codes. GitHub Actions runs it on supported Python versions.
 
 ## License
 
