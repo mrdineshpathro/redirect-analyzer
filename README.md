@@ -61,6 +61,9 @@ python3 redirect_analyzer.py [options] URL
 | `--allow-private` | off | Allow loopback, private, link-local and reserved destinations; prints a warning |
 | `--json` | off | Print a JSON report on stdout; the banner and warnings go to stderr |
 | `--no-color` | off | Disable ANSI colour (also honours `NO_COLOR`) |
+| `--format text\|table\|csv\|json\|jsonl` | text | Select report format |
+| `--output FILE` | off | Write the report to a UTF-8 file (overwrites it) |
+| `--explain CODE` | off | Explain selected finding codes without a network request |
 | `--no-banner` | off | Suppress the banner and analysis announcement; warnings remain on stderr |
 | `--fail-on SEVERITY` | off | Exit 3 on a completed chain when a finding is at or above `high`, `medium`, `low`, or `info` |
 
@@ -220,7 +223,7 @@ $ python3 redirect_analyzer.py --json http://github.com 2>/dev/null
 }
 ```
 
-The text report lists identical findings once with their hop numbers. JSON keeps one entry per hop.
+The text report lists identical findings once with their hop numbers. JSON keeps one entry per hop. `--format jsonl` emits one complete report per line. CSV contains hop and finding records; take care when opening untrusted values in spreadsheet software. Use `--explain HTTPS_DOWNGRADE` for explanations of supported codes.
 
 ## What gets flagged
 
@@ -245,6 +248,9 @@ The text report lists identical findings once with their hop numbers. JSON keeps
 | `PUNYCODE_HOST` | low | The host uses punycode (`xn--`); check it for look-alike characters |
 | `NON_STANDARD_PORT` | low | The destination uses a port other than 80 or 443 |
 | `LINK_SHORTENER` | low | Destination exactly matches a known shortener host; the list is incomplete |
+| `POSSIBLE_OPEN_REDIRECT` | medium | Destination matches a URL in the current query; this does not prove arbitrary redirection |
+| `URL_TOO_LONG` | low | URL exceeds 2000 characters |
+| `DEEP_SUBDOMAIN` | info | Host has five or more labels |
 | `REDIRECT_WITHOUT_LOCATION` | low | A 3xx response has no usable `Location` header; it ends the chain |
 | `REFRESH_HEADER` | low | A `Refresh` header is present; it is reported, not followed |
 | `PRIVATE_DESTINATION_ALLOWED` | info | With `--allow-private`, the destination resolved to a blocked range |

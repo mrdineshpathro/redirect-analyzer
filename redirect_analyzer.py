@@ -31,6 +31,8 @@ Usage
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import http.client
 import ipaddress
 import json
@@ -45,7 +47,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qsl, quote, unquote, urljoin, urlsplit, urlunsplit
 
-__version__ = "1.0.1"
+__version__ = "1.1.0"
 TOOL_NAME = "redirect-analyzer"
 AUTHOR = "Dinesh Patro (@mrdineshpathro)"
 USER_AGENT = f"{TOOL_NAME}/{__version__} (+https://github.com/mrdineshpathro/redirect-analyzer)"
@@ -679,6 +681,12 @@ def _shorten(text: str, limit: int) -> str:
 
 
 def _inspect_destination(target: Target, hop: Optional[int], findings: List[Finding]) -> None:
+    if len(target.url) > 2000:
+        findings.append(Finding("low", "URL_TOO_LONG",
+                                f"URL has {len(target.url)} characters", hop))
+    if not target.ip_literal and len(target.host.split(".")) >= 5:
+        findings.append(Finding("info", "DEEP_SUBDOMAIN",
+                                f"host has {len(target.host.split('.'))} labels ({target.host})", hop))
     if target.host in LINK_SHORTENERS:
         findings.append(Finding("low", "LINK_SHORTENER",
                                 f"destination is a known link shortener ({target.host})", hop))
@@ -818,6 +826,18 @@ def analyze(raw_url: str, options: Options) -> AnalysisResult:
                 break
             hop.next_url = destination.url
             _inspect_transition(current, destination, resolved, index, findings)
+            # An observed match is only an indicator: it does not prove that an
+            # arbitrary destination can be supplied to this endpoint.
+            for _, value in parse_qsl(urlsplit(current.url).query, keep_blank_values=True):
+                try:
+                    embedded = urlsplit(value if not value.startswith("//") else "https:" + value)
+                    embedded_host = (embedded.hostname or "").rstrip(".").lower()
+                    if embedded.scheme in ALLOWED_SCHEMES and embedded_host == destination.host and embedded_host != current.host:
+                        findings.append(Finding("medium", "POSSIBLE_OPEN_REDIRECT",
+                            "redirect destination matches a URL in the current query; this observation does not prove arbitrary redirection", index))
+                        break
+                except ValueError:
+                    continue
 
             if result.redirect_count > options.max_redirects:
                 findings.append(Finding(
@@ -1033,7 +1053,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         epilog=DISCLAIMER,
     )
-    parser.add_argument("url", help="the http:// or https:// URL to analyze")
+    parser.add_argument("url", nargs="?", help="the http:// or https:// URL to analyze")
     parser.add_argument(
         "--timeout", type=_timeout_argument, default=DEFAULT_TIMEOUT, metavar="SECONDS",
         help=f"timeout for each connect and read operation of a hop (default: {DEFAULT_TIMEOUT:g})")
@@ -1052,6 +1072,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--json", action="store_true",
         help="print a JSON report on stdout (banner and warnings go to stderr)")
+    parser.add_argument("--format", choices=("text", "table", "csv", "json", "jsonl"), default="text",
+                        help="report format (default: text)")
+    parser.add_argument("--output", metavar="FILE", help="write the report to a UTF-8 file")
+    parser.add_argument("--explain", metavar="CODE", help="explain a finding code without making requests")
     parser.add_argument("--no-banner", action="store_true", help="suppress the banner")
     parser.add_argument("--fail-on", choices=tuple(SEVERITY_RANK), metavar="SEVERITY",
                         help="exit 3 when a completed analysis has a finding at or above this severity")
@@ -1060,8 +1084,58 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+EXPLANATIONS = {
+    "POSSIBLE_OPEN_REDIRECT": "A redirect destination matches a URL in the current query. This is an observation, not proof that arbitrary redirects are possible.",
+    "HTTPS_DOWNGRADE": "An HTTPS response redirects to HTTP, exposing the next request to network observers and modification.",
+    "BLOCKED_DESTINATION": "The destination is private, loopback, link-local, reserved, or localhost; it was not contacted without --allow-private.",
+    "REDIRECT_LOOP": "A URL already requested in this chain was reached again; the chain was stopped.",
+    "CROSS_DOMAIN_REDIRECT": "The chain changes registrable domain. Domain comparison uses an approximate suffix list.",
+    "LINK_SHORTENER": "The host matches a known link shortener; the list is incomplete and is not a reputation verdict.",
+    "URL_TOO_LONG": "The URL exceeds 2000 characters; review it for hidden or unexpected components.",
+    "DEEP_SUBDOMAIN": "The hostname contains at least five labels; review which part is the registrable domain.",
+    "TLS_VERIFICATION_FAILED": "Certificate verification failed; the connection was not continued without verification.",
+    "NESTED_OR_ENCODED_URL": "The URL contains another URL, possibly encoded; review the embedded destination.",
+}
+
+
+def format_report(result: AnalysisResult, kind: str, style: _Style) -> str:
+    if kind == "text":
+        return render_text(result, style)
+    if kind == "json":
+        return render_json(result)
+    if kind == "jsonl":
+        return json.dumps(json.loads(render_json(result)), ensure_ascii=True)
+    if kind == "table":
+        rows = ["Hop  Status  URL  Next URL"]
+        rows += [f"{h.index}  {h.status if h.status is not None else '-'}  {h.url}  {h.next_url or '-'}" for h in result.hops]
+        rows += ["", "Findings:"] + [f"[{f.severity}] {f.code}: {f.message}" for f in result.findings]
+        rows += ["", result.stop_reason, DISCLAIMER]
+        return "\n".join(rows)
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream)
+    writer.writerow(("record_type", "hop", "status", "url", "next_url", "severity", "code", "message"))
+    for h in result.hops:
+        writer.writerow(("hop", h.index, h.status, h.url, h.next_url, "", "", h.note))
+    for f in result.findings:
+        writer.writerow(("finding", f.hop, "", "", "", f.severity, f.code, f.message))
+    return stream.getvalue().rstrip("\r\n")
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.explain:
+        code = args.explain.upper()
+        if code not in EXPLANATIONS:
+            print(f"Unknown or undocumented finding code: {code}", file=sys.stderr)
+            return EXIT_USAGE
+        print(f"{code}: {EXPLANATIONS[code]}")
+        return EXIT_OK
+    if not args.url:
+        parser.error("the following arguments are required: url")
+    if args.json and args.format not in ("text", "json"):
+        parser.error("--json cannot be combined with a different --format")
+    kind = "json" if args.json else args.format
     for stream in (sys.stdout, sys.stderr):
         # Never crash on a terminal that cannot encode a non-ASCII URL.
         reconfigure = getattr(stream, "reconfigure", None)
@@ -1069,7 +1143,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             reconfigure(errors="backslashreplace")
 
     # The banner goes to stderr in JSON mode so stdout stays machine-readable.
-    notice_stream = sys.stderr if args.json else sys.stdout
+    notice_stream = sys.stderr if kind != "text" or args.output else sys.stdout
     notice_style = _Style(_color_enabled(notice_stream, args.no_color))
     if not args.no_banner:
         print_banner(notice_stream, notice_style)
@@ -1093,17 +1167,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         result = analyze(args.url, options)
     except URLRejected as exc:
         print(f"Error: invalid URL: {exc}", file=sys.stderr)
-        if args.json:
+        if kind in ("json", "jsonl"):
             print(render_json_error(f"invalid URL: {exc}"))
         return EXIT_USAGE
     except KeyboardInterrupt:
         print("\nInterrupted.", file=sys.stderr)
         return EXIT_INTERRUPTED
 
-    if args.json:
-        print(render_json(result))
+    report = format_report(result, kind, _Style(_color_enabled(sys.stdout, args.no_color) and not args.output))
+    if args.output:
+        try:
+            with open(args.output, "w", encoding="utf-8", newline="") as output:
+                output.write(report + "\n")
+        except OSError as exc:
+            print(f"Error writing report: {exc}", file=sys.stderr)
+            return EXIT_STOPPED
     else:
-        print(render_text(result, _Style(_color_enabled(sys.stdout, args.no_color))))
+        print(report)
     if not result.completed:
         return EXIT_STOPPED
     if args.fail_on and any(SEVERITY_RANK[f.severity] <= SEVERITY_RANK[args.fail_on]
